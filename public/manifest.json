@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "MoodFlow - Emotional Wellness Tracker",
+  "version": "1.0.0",
+  "description": "Track your emotional wellbeing, get insights, and improve your mental health",
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "notifications",
+    "tabs"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["models/*", "*.wasm", "*.onnx"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["contentScript.js"]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Serenity Onboarding</title>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; background:#0b0f14; color:#e5e7eb; margin:0; }
+    .container { max-width:720px; margin:48px auto; padding:24px; }
+    .card { background:#0f141a; border:1px solid #1f2937; border-radius:12px; padding:24px; }
+    h1 { font-size:20px; margin:0 0 12px 0; }
+    p { color:#9ca3af; line-height:1.6; }
+    ul { color:#9ca3af; }
+    .actions { display:flex; gap:12px; margin-top:20px; }
+    button { padding:10px 14px; border-radius:8px; border:1px solid #1f2937; background:#111827; color:#e5e7eb; cursor:pointer; }
+    button.primary { background:#2563eb; border-color:#1d4ed8; }
+    small { color:#6b7280; }
+  </style>
+  <script defer src="onboarding.js"></script>
+  <link rel="icon" href="icons/icon48.png" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Welcome to Serenity</h1>
+      <p>
+        Serenity can analyze the text you type locally in your browser to detect sentiment and emotions, and provide supportive feedback. No text is sent to any server.
+      </p>
+      <ul>
+        <li>Processing happens on-device only</li>
+        <li>You can pause or disable at any time</li>
+        <li>Data is stored locally (IndexedDB/localStorage)</li>
+      </ul>
+      <p><small>
+        By enabling emotion detection, you grant Serenity permission to monitor text inputs on pages you visit for the purpose of local analysis.
+      </small></p>
+      <div class="actions">
+        <button id="enable" class="primary">Enable Emotion Detection</button>
+        <button id="not-now">Not Now</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
+
