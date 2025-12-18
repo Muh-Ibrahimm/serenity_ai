@@ -9,7 +9,7 @@ function createNotificationContainer() {
   if (notificationContainer) return;
   
   notificationContainer = document.createElement('div');
-  notificationContainer.id = 'moodflow-notification-container';
+  notificationContainer.id = 'serenity-ai-notification-container';
   notificationContainer.style.position = 'fixed';
   notificationContainer.style.bottom = '20px';
   notificationContainer.style.right = '20px';
@@ -22,7 +22,7 @@ function showNotification(message, duration = 5000) {
   createNotificationContainer();
   
   const notification = document.createElement('div');
-  notification.className = 'moodflow-notification';
+  notification.className = 'serenity-ai-notification';
   notification.innerHTML = `
     <div style="
       background: white;
@@ -66,7 +66,7 @@ function showNotification(message, duration = 5000) {
       from { opacity: 1; transform: translateY(0); }
       to { opacity: 0; transform: translateY(20px); }
     }
-    .moodflow-notification.removing {
+    .serenity-ai-notification.removing {
       animation: slideOut 0.3s forwards;
     }
   `;
@@ -116,6 +116,124 @@ function detectEmotion(text) {
   return null;
 }
 
+// Detect critical distress keywords
+function detectDistress(text) {
+  const distressPatterns = {
+    critical: /suicide|kill myself|want to die|end it all|no reason to live|better off dead|self harm|hurt myself/i,
+    severe: /hopeless|can't go on|worthless|no point|give up|end my life/i,
+    moderate: /depressed|really sad|extremely lonely|very anxious|overwhelming|can't cope/i
+  };
+  
+  for (const [level, pattern] of Object.entries(distressPatterns)) {
+    if (pattern.test(text)) {
+      return level;
+    }
+  }
+  
+  return null;
+}
+
+// Show emergency support banner
+function showEmergencyBanner(level) {
+  // Don't show multiple banners
+  if (document.getElementById('serenity-emergency-banner')) return;
+  
+  const banner = document.createElement('div');
+  banner.id = 'serenity-emergency-banner';
+  banner.style.cssText = `
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10000000;
+    max-width: 500px;
+    width: 90%;
+    background: linear-gradient(135deg, #DC2626 0%, #991B1B 100%);
+    color: white;
+    padding: 20px;
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+    animation: slideDown 0.4s ease-out;
+  `;
+  
+  banner.innerHTML = `
+    <style>
+      @keyframes slideDown {
+        from { opacity: 0; transform: translateX(-50%) translateY(-20px); }
+        to { opacity: 1; transform: translateX(-50%) translateY(0); }
+      }
+    </style>
+    <div style="display: flex; align-items: start; gap: 12px;">
+      <div style="font-size: 24px;">🆘</div>
+      <div style="flex: 1;">
+        <h3 style="margin: 0 0 8px 0; font-size: 16px; font-weight: 600;">
+          We're Here for You
+        </h3>
+        <p style="margin: 0 0 12px 0; font-size: 14px; line-height: 1.5; opacity: 0.95;">
+          If you're having thoughts of self-harm or suicide, please reach out for help. You're not alone.
+        </p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <a href="tel:988" style="display: inline-flex; align-items: center; gap: 6px; background: white; color: #DC2626; padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 600;">
+            📞 Call 988
+          </a>
+          <a href="https://988lifeline.org/chat/" target="_blank" style="display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.2); color: white; padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 500;">
+            💬 Chat Now
+          </a>
+          <button id="serenity-emergency-close" style="background: none; border: none; color: white; opacity: 0.8; cursor: pointer; padding: 8px; font-size: 14px;">
+            Dismiss
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  
+  document.body.appendChild(banner);
+  
+  // Close button
+  document.getElementById('serenity-emergency-close')?.addEventListener('click', () => {
+    banner.style.animation = 'slideDown 0.3s ease-in reverse';
+    setTimeout(() => banner.remove(), 300);
+  });
+  
+  // Auto-dismiss after 30 seconds (but keep available in extension)
+  setTimeout(() => {
+    if (banner.parentNode) {
+      banner.style.animation = 'slideDown 0.3s ease-in reverse';
+      setTimeout(() => banner.remove(), 300);
+    }
+  }, 30000);
+  
+  // Log distress detection for potential intervention
+  chrome.storage.local.get(['distressDetections'], (data) => {
+    const detections = data.distressDetections || [];
+    detections.push({
+      level,
+      timestamp: new Date().toISOString(),
+      handled: true
+    });
+    // Keep only last 10 detections
+    chrome.storage.local.set({ 
+      distressDetections: detections.slice(-10),
+      lastDistressAlert: new Date().toISOString()
+    });
+  });
+}
+
+// Map detected emotion to app Mood scale
+function mapEmotionToMood(emotion) {
+  switch (emotion) {
+    case 'happy':
+    case 'calm':
+      return 'good'; // could escalate to 'great' with higher confidence later
+    case 'stressed':
+    case 'angry':
+    case 'sad':
+      return 'bad'; // could escalate to 'awful' with stronger cues
+    default:
+      return 'neutral';
+  }
+}
+
 // Listen for input in text areas and content editable elements
 let typingTimer;
 let lastCheckedText = '';
@@ -151,37 +269,40 @@ function setupTextListeners() {
         typingTimer = setTimeout(() => {
           const text = e.target.value || e.target.innerText || '';
           
-          // Only check if we have enough new text
-          if (text.length > 20 && text !== lastCheckedText) {
+          // Only check if we have enough new text (lower threshold for search queries)
+          if (text.length >= 8 && text !== lastCheckedText) {
             lastCheckedText = text;
+            
+            // PRIORITY: Check for distress keywords first
+            const distressLevel = detectDistress(text);
+            if (distressLevel) {
+              showEmergencyBanner(distressLevel);
+              // Continue to detect emotion but prioritize safety
+            }
+            
             const detectedEmotion = detectEmotion(text);
             
             if (detectedEmotion) {
-              // Store the detected emotion
               chrome.storage.local.get(['moodHistory', 'currentMood'], (data) => {
-                const now = new Date().toISOString();
+                const lastMood = data.currentMood;
+                if (lastMood === detectedEmotion) return;
+                const now = Date.now();
+                const entry = {
+                  id: crypto.randomUUID(),
+                  mood: detectedEmotion,
+                  timestamp: new Date(now).toISOString(),
+                  source: 'auto'
+                };
+                const updatedHistory = [...(data.moodHistory || []), entry];
+                chrome.storage.local.set({
+                  moodHistory: updatedHistory,
+                  currentMood: detectedEmotion
+                }, () => {
+                  try { console.log('[Serenity AI] currentMood set to', detectedEmotion); } catch {}
+                });
                 
-                // Only record if it's been at least 30 minutes since the last automatic recording
-                const recentAutoEntry = data.moodHistory && data.moodHistory.find(entry => 
-                  entry.source === 'auto' && 
-                  (new Date(now) - new Date(entry.timestamp)) < 30 * 60 * 1000
-                );
-                
-                if (!recentAutoEntry) {
-                  const newEntry = {
-                    id: crypto.randomUUID(),
-                    mood: detectedEmotion,
-                    timestamp: now,
-                    source: 'auto'
-                  };
-                  
-                  const updatedHistory = [...(data.moodHistory || []), newEntry];
-                  chrome.storage.local.set({
-                    moodHistory: updatedHistory,
-                    currentMood: detectedEmotion
-                  });
-                  
-                  // Show encouraging message
+                // Show encouraging message (unless distress was detected)
+                if (!distressLevel) {
                   showNotification(getEncouragingMessage(detectedEmotion));
                 }
               });
@@ -191,6 +312,59 @@ function setupTextListeners() {
       }
     });
   });
+}
+
+// Add the missing function before init()
+function setupSearchObservers() {
+  // Observer for search inputs
+  const searchInputs = document.querySelectorAll('input[type="search"], input[role="search"], input[aria-label*="search" i]');
+  
+  searchInputs.forEach(input => {
+    input.addEventListener('input', debounce((event) => {
+      if (enabled && event.target.value.length > 10) {
+        const emotion = detectEmotion(event.target.value);
+        if (emotion) {
+          console.log('[Content Script] Search emotion detected:', emotion);
+        }
+      }
+    }, 2000));
+  });
+}
+
+// Initialize the content script
+function init() {
+  console.log('[Content Script] Initializing...');
+  
+  // Set up text input listeners
+  document.addEventListener('input', (event) => {
+    if (!enabled) return;
+    
+    const target = event.target;
+    if (target.tagName === 'TEXTAREA' || 
+        (target.tagName === 'INPUT' && target.type === 'text') ||
+        target.contentEditable === 'true') {
+      
+      const text = target.value || target.textContent || '';
+      if (text.length < 10) return;
+      
+      debounce(() => {
+        const emotion = detectEmotion(text);
+        if (emotion) {
+          console.log('[Content Script] Emotion detected:', emotion);
+          chrome.runtime.sendMessage({
+            type: 'EMOTION_DETECTED',
+            emotion: emotion,
+            text: text.substring(0, 100)
+          });
+        }
+      }, 2000)();
+    }
+  });
+  
+  // Set up search observers
+  setupSearchObservers();
+  
+  console.log('[Content Script] Initialized successfully');
 }
 
 function getEncouragingMessage(emotion) {
@@ -228,54 +402,43 @@ function getEncouragingMessage(emotion) {
 
 // Listen for messages from the background script
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'wellnessCheck') {
-    chrome.storage.local.get(['moodHistory', 'isTrackingPaused'], (result) => {
-      if (result.isTrackingPaused) return;
-      
-      // Check the recent mood history
-      const recentEntries = result.moodHistory
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-        .slice(0, 5);
-      
-      const negativeCount = recentEntries.filter(entry => 
-        ['sad', 'stressed', 'angry'].includes(entry.mood)
-      ).length;
-      
-      if (negativeCount >= 3) {
-        // Show a wellness suggestion
-        showNotification(
-          "Taking a moment for yourself can make a big difference. How about a quick breathing exercise? 🌿",
-          10000
-        );
-      } else {
-        // Show a random positive reinforcement
-        const messages = [
-          "Remember to stay hydrated today! 💧",
-          "Taking short breaks can boost your productivity. 🌱",
-          "You're doing great! Keep it up! ✨",
-          "Don't forget to stretch occasionally. 🧘"
-        ];
-        
-        const randomMessage = messages[Math.floor(Math.random() * messages.length)];
-        showNotification(randomMessage);
-      }
-    });
-    
-    sendResponse({ received: true });
-    return true;
+  if (message.type === 'TOGGLE_TRACKING') {
+    enabled = message.enabled;
+    console.log('[Content Script] Emotion detection', enabled ? 'enabled' : 'disabled');
+    sendResponse({ success: true });
   }
+  return true;
 });
+
+// Add error handling for extension context invalidation
+if (typeof chrome !== 'undefined' && chrome.runtime) {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    try {
+      if (message.type === 'TOGGLE_TRACKING') {
+        enabled = message.enabled;
+        console.log('[Content Script] Emotion detection', enabled ? 'enabled' : 'disabled');
+        sendResponse({ success: true });
+      }
+    } catch (error) {
+      if (error.message.includes('Extension context invalidated')) {
+        console.log('[Content Script] Extension reloaded, please refresh page');
+      }
+    }
+    return true;
+  });
+}
 
 // Initialize content script
 function init() {
   createNotificationContainer();
   setupTextListeners();
+  setupSearchObservers();
   
   // Inject custom styles
   const style = document.createElement('style');
   document.head.appendChild(style);
   style.innerHTML = `
-    .moodflow-notification button {
+    .serenity-ai-notification button {
       background: #3B82F6;
       color: white;
       border: none;
@@ -285,7 +448,7 @@ function init() {
       cursor: pointer;
       transition: background 0.2s;
     }
-    .moodflow-notification button:hover {
+    .serenity-ai-notification button:hover {
       background: #2563EB;
     }
   `;

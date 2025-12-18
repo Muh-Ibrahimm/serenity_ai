@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Tooling artifacts
+src/.bolt/
+src/.gitignore
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

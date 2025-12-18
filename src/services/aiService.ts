@@ -1,6 +1,7 @@
 // AI Service for emotion and sentiment detection using ONNX Runtime Web
 import { InferenceSession, Tensor } from 'onnxruntime-web';
 import { modelManager, ModelConfig } from './modelManager';
+import { LRUCache, createCacheKey } from '../utils/aiCache';
 
 export interface SentimentResult {
   sentiment: 'positive' | 'negative' | 'neutral';
@@ -24,16 +25,19 @@ export interface AIPerformanceMetrics {
   averageInferenceTime: number;
   memoryUsage: number;
   backend: 'wasm' | 'webgl' | 'webgpu' | 'cpu';
+  cacheHitRate: number;
 }
 
 class AIService {
   private isInitialized = false;
   private initPromise: Promise<void> | null = null;
+  private cache = new LRUCache<AnalysisResult>(200, 600000); // 200 entries, 10 min TTL
   private performanceMetrics: AIPerformanceMetrics = {
     initializationTime: 0,
     averageInferenceTime: 0,
     memoryUsage: 0,
-    backend: 'wasm'
+    backend: 'wasm',
+    cacheHitRate: 0
   };
 
   // Simple tokenizer for DistilBERT (WordPiece-like)
@@ -68,36 +72,34 @@ class AIService {
   }
 
   async initialize(): Promise<void> {
-    if (this.isInitialized) return;
-    if (this.initPromise) return this.initPromise;
+    if (this.initialized) return;
 
-    this.initPromise = this._initialize();
-    return this.initPromise;
-  }
-
-  private async _initialize(): Promise<void> {
     try {
-      const startTime = performance.now();
+      console.log('[AI] Initializing with fallback mode...');
       
-      console.log('AI Service: Initializing model manager...');
-      await modelManager.initialize();
+      // Use regex fallback for now (models not bundled yet)
+      this.modelManager = null;
+      this.useFallback = true;
       
-      // Preload models for better performance
-      console.log('AI Service: Preloading models...');
-      await modelManager.preloadModels();
-      
-      this.performanceMetrics.initializationTime = performance.now() - startTime;
-      this.performanceMetrics.memoryUsage = modelManager.getMemoryUsage().total;
-      
-      this.isInitialized = true;
-      console.log(`AI Service: Initialized successfully in ${this.performanceMetrics.initializationTime.toFixed(2)}ms`);
+      this.initialized = true;
+      console.log('[AI] Initialized successfully with regex-based detection');
     } catch (error) {
-      console.error('AI Service: Initialization failed', error);
-      throw error;
+      console.warn('[AI] Using fallback detection:', error);
+      this.useFallback = true;
+      this.initialized = true;
     }
   }
 
   async analyzeText(text: string): Promise<AnalysisResult> {
+    // Check cache first
+    const cacheKey = createCacheKey(text);
+    const cached = this.cache.get(cacheKey);
+    if (cached) {
+      this.updateCacheMetrics(true);
+      return { ...cached, timestamp: new Date().toISOString() };
+    }
+    this.updateCacheMetrics(false);
+
     if (!this.isInitialized) {
       await this.initialize();
     }
@@ -114,21 +116,31 @@ class AIService {
       const inferenceTime = performance.now() - startTime;
       this.updatePerformanceMetrics(inferenceTime);
       
-      return {
+      const result = {
         sentiment: sentimentResult,
         emotion: emotionResult,
         text,
         timestamp: new Date().toISOString()
       };
+
+      // Cache the result
+      this.cache.set(cacheKey, result);
+      
+      return result;
     } catch (error) {
       console.error('AI Service: Analysis failed, falling back to regex:', error);
       // Fallback to regex-based detection
       const mockResult = this.getMockAnalysis(text);
-      return {
+      const result = {
         ...mockResult,
         text,
         timestamp: new Date().toISOString()
       };
+
+      // Cache fallback result too
+      this.cache.set(cacheKey, result);
+      
+      return result;
     }
   }
 
@@ -252,6 +264,11 @@ class AIService {
     this.performanceMetrics.memoryUsage = modelManager.getMemoryUsage().total;
   }
 
+  private updateCacheMetrics(hit: boolean): void {
+    const stats = this.cache.getStats();
+    this.performanceMetrics.cacheHitRate = stats.hitRate;
+  }
+
   private getMockAnalysis(text: string): { sentiment: SentimentResult, emotion: EmotionResult } {
     // Enhanced regex patterns for better detection
     const sentimentPatterns = {
@@ -329,10 +346,21 @@ class AIService {
   // Cleanup resources
   async dispose(): Promise<void> {
     await modelManager.cleanup();
+    this.cache.clear();
     this.isInitialized = false;
     this.initPromise = null;
+  }
+
+  // Clear cache
+  clearCache(): void {
+    this.cache.clear();
   }
 }
 
 // Export singleton instance
 export const aiService = new AIService();
+
+// Auto-cleanup expired cache every 5 minutes
+if (typeof window !== 'undefined') {
+  setInterval(() => aiService.clearCache(), 300000);
+}

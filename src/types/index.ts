@@ -1,4 +1,4 @@
-export type Mood = 'happy' | 'content' | 'calm' | 'neutral' | 'sad' | 'stressed' | 'angry';
+export type Mood = 'awful' | 'bad' | 'neutral' | 'good' | 'great';
 
 export interface MoodEntry {
   id: string;

@@ -1,8 +1,23 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
-import { Mood, MoodEntry } from '../types';
-import dayjs from 'dayjs';
+import React, { createContext, useState, useEffect, useContext, useCallback } from 'react';
+import { Mood } from '../types';
+import { 
+  MoodEntry, 
+  SentimentAnalysis, 
+  EmotionAnalysis, 
+  Entity, 
+  TopicAnalysis, 
+  LanguageAnalysis 
+} from '../types/mood';
+import { nlpService } from '../lib/ai';
+import { storage } from '../utils/storage';
+import { 
+  calculateStreak, 
+  calculateAverageMood, 
+  findMostCommonMood,
+  MOOD_SCORES 
+} from '../utils/moodHelpers';
 
-type MoodContextType = {
+export type MoodContextValue = {
   currentMood: Mood | null;
   moodHistory: MoodEntry[];
   setMood: (mood: Mood, note?: string) => void;
@@ -14,11 +29,11 @@ type MoodContextType = {
   isTrackingPaused: boolean;
   toggleTracking: () => void;
   deleteMoodEntry: (id: string) => void;
-  exportData: () => void;
-  clearData: () => void;
+  exportData: () => Promise<void>;
+  clearData: () => Promise<void>;
 };
 
-const MoodContext = createContext<MoodContextType>({
+const MoodContext = createContext<MoodContextValue>({
   currentMood: null,
   moodHistory: [],
   setMood: () => {},
@@ -26,8 +41,8 @@ const MoodContext = createContext<MoodContextType>({
   isTrackingPaused: false,
   toggleTracking: () => {},
   deleteMoodEntry: () => {},
-  exportData: () => {},
-  clearData: () => {},
+  exportData: () => Promise.resolve(),
+  clearData: () => Promise.resolve(),
 });
 
 export const useMood = () => useContext(MoodContext);
@@ -36,78 +51,103 @@ interface MoodProviderProps {
   children: React.ReactNode;
 }
 
-const defaultMoods: Record<Mood, number> = {
-  happy: 5,
-  content: 4,
-  calm: 3,
-  neutral: 2,
-  sad: 1,
-  stressed: 0,
-  angry: 0
-};
+interface StorageResult {
+  currentMood?: Mood;
+  moodHistory?: MoodEntry[];
+  isTrackingPaused?: boolean;
+}
 
-// Helper functions for storage operations
-const storage = {
-  get: async (keys: string[]) => {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      return new Promise((resolve) => {
-        chrome.storage.local.get(keys, resolve);
-      });
-    } else {
-      const result: Record<string, any> = {};
-      keys.forEach(key => {
-        const value = localStorage.getItem(key);
-        if (value) {
-          try {
-            result[key] = JSON.parse(value);
-          } catch {
-            result[key] = value;
-          }
-        }
-      });
-      return result;
-    }
-  },
-  set: async (items: Record<string, any>) => {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      return new Promise<void>((resolve) => {
-        chrome.storage.local.set(items, resolve);
-      });
-    } else {
-      Object.entries(items).forEach(([key, value]) => {
-        localStorage.setItem(key, JSON.stringify(value));
-      });
-    }
-  }
-};
-
-const MoodProvider: React.FC<MoodProviderProps> = ({ children }) => {
+export const MoodProvider: React.FC<MoodProviderProps> = ({ children }): JSX.Element => {
   const [currentMood, setCurrentMood] = useState<Mood | null>(null);
   const [moodHistory, setMoodHistory] = useState<MoodEntry[]>([]);
   const [isTrackingPaused, setIsTrackingPaused] = useState(false);
 
   useEffect(() => {
-    // Load saved mood data from storage
-    storage.get(['currentMood', 'moodHistory', 'isTrackingPaused']).then((result) => {
-      if (result.currentMood) setCurrentMood(result.currentMood);
-      if (result.moodHistory) setMoodHistory(result.moodHistory);
-      if (result.isTrackingPaused !== undefined) setIsTrackingPaused(result.isTrackingPaused);
+    // Load saved mood data from storage with caching
+    storage.get<StorageResult>(['currentMood', 'moodHistory', 'isTrackingPaused']).then((data) => {
+      if (data.currentMood) setCurrentMood(data.currentMood);
+      if (data.moodHistory) setMoodHistory(data.moodHistory);
+      if (data.isTrackingPaused !== undefined) setIsTrackingPaused(data.isTrackingPaused);
     });
   }, []);
 
-  const setMood = (mood: Mood, note?: string) => {
+  // React to changes from the extension/content script
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage) return;
+
+    const onChanged = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      areaName: string
+    ) => {
+      if (areaName !== 'local') return;
+      if (changes.currentMood && changes.currentMood.newValue !== undefined) {
+        setCurrentMood(changes.currentMood.newValue as Mood);
+      }
+      if (changes.moodHistory && changes.moodHistory.newValue !== undefined) {
+        setMoodHistory(changes.moodHistory.newValue as MoodEntry[]);
+      }
+      if (changes.isTrackingPaused && changes.isTrackingPaused.newValue !== undefined) {
+        setIsTrackingPaused(!!changes.isTrackingPaused.newValue);
+      }
+    };
+
+    chrome.storage.onChanged.addListener(onChanged);
+    return () => {
+      try { chrome.storage.onChanged.removeListener(onChanged); } catch {}
+    };
+  }, []);
+
+  const analyzeMoodNote = useCallback(async (note: string) => {
+    try {
+      if (!note.trim()) return undefined;
+      
+      const analysis = await nlpService.analyzeText(note);
+      
+      return {
+        sentiment: analysis.sentiment,
+        emotion: {
+          dominantEmotion: analysis.emotion.dominantEmotion,
+          scores: analysis.emotion.scores,
+          emotions: analysis.emotion.emotions
+        },
+        entities: analysis.entities,
+        topics: analysis.topics,
+        language: analysis.language,
+        keyPhrases: analysis.keyPhrases
+      };
+    } catch (error) {
+      console.error('Error analyzing mood note:', error);
+      return undefined;
+    }
+  }, []);
+
+  const setMood = async (mood: Mood, note?: string) => {
     if (isTrackingPaused) return;
+    
+    let analysis: {
+      sentiment?: SentimentAnalysis;
+      emotion?: EmotionAnalysis;
+      entities?: Entity[];
+      topics?: TopicAnalysis;
+      language?: LanguageAnalysis;
+      keyPhrases?: string[];
+    } | undefined;
+    
+    if (note) {
+      analysis = await analyzeMoodNote(note);
+    }
     
     setCurrentMood(mood);
     
-    const newEntry: MoodEntry = {
-      id: crypto.randomUUID(),
+    const entry: MoodEntry = {
+      id: Date.now().toString(),
       mood,
+      note,
       timestamp: new Date().toISOString(),
-      note: note || '',
-    };
+      analysis
+    } as MoodEntry;
     
-    const updatedHistory = [...moodHistory, newEntry];
+    const updatedHistory = [...moodHistory, entry];
     setMoodHistory(updatedHistory);
     
     // Save to storage
@@ -117,113 +157,91 @@ const MoodProvider: React.FC<MoodProviderProps> = ({ children }) => {
     });
   };
 
-  const getMoodStats = () => {
+  const getMoodStats = useCallback(() => {
     if (moodHistory.length === 0) {
-      return { averageMood: 0, mostCommonMood: 'neutral' as Mood, streakDays: 0 };
+      return {
+        averageMood: 0,
+        mostCommonMood: 'neutral' as Mood,
+        streakDays: 0,
+      };
     }
 
-    // Calculate average mood score
-    const moodScores = moodHistory.map(entry => defaultMoods[entry.mood]);
-    const averageMood = moodScores.reduce((sum, score) => sum + score, 0) / moodScores.length;
+    // Use shared helper functions
+    const averageMood = calculateAverageMood(moodHistory);
+    const mostCommonMood = findMostCommonMood(moodHistory);
+    const streakDays = calculateStreak(moodHistory);
 
-    // Find most common mood
-    const moodCounts: Record<Mood, number> = {
-      happy: 0,
-      content: 0,
-      calm: 0,
-      neutral: 0,
-      sad: 0,
-      stressed: 0,
-      angry: 0
+    return {
+      averageMood,
+      mostCommonMood,
+      streakDays,
     };
-    
-    moodHistory.forEach(entry => {
-      moodCounts[entry.mood]++;
-    });
-    
-    const mostCommonMood = Object.keys(moodCounts).reduce((a, b) => 
-      moodCounts[a as Mood] > moodCounts[b as Mood] ? a : b
-    ) as Mood;
+  }, [moodHistory]);
 
-    // Calculate positive mood streak (days with mood > neutral)
-    const today = dayjs();
-    let streakDays = 0;
-    const entriesByDay: Record<string, MoodEntry[]> = {};
-
-    // Group entries by day
-    moodHistory.forEach(entry => {
-      const day = dayjs(entry.timestamp).format('YYYY-MM-DD');
-      if (!entriesByDay[day]) {
-        entriesByDay[day] = [];
-      }
-      entriesByDay[day].push(entry);
-    });
-
-    // Calculate average mood per day
-    for (let i = 0; i < 30; i++) {
-      const day = today.subtract(i, 'day').format('YYYY-MM-DD');
-      const dayEntries = entriesByDay[day];
-      
-      if (!dayEntries || dayEntries.length === 0) break;
-      
-      const avgDayMood = dayEntries.reduce((sum, entry) => sum + defaultMoods[entry.mood], 0) / dayEntries.length;
-      if (avgDayMood >= defaultMoods.neutral) {
-        streakDays++;
-      } else {
-        break;
-      }
-    }
-
-    return { averageMood, mostCommonMood, streakDays };
-  };
-
-  const toggleTracking = () => {
+  const toggleTracking = useCallback(() => {
     setIsTrackingPaused(prev => {
       const newState = !prev;
       storage.set({ isTrackingPaused: newState });
       return newState;
     });
-  };
+  }, []);
 
-  const deleteMoodEntry = (id: string) => {
+  const deleteMoodEntry = useCallback((id: string) => {
     const updatedHistory = moodHistory.filter(entry => entry.id !== id);
     setMoodHistory(updatedHistory);
     storage.set({ moodHistory: updatedHistory });
-  };
+    storage.invalidateCache(['moodHistory']);
+  }, [moodHistory]);
 
-  const exportData = () => {
-    const dataStr = JSON.stringify(moodHistory, null, 2);
-    const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
-    
-    const exportFileDefaultName = `moodflow-data-${new Date().toISOString().split('T')[0]}.json`;
-    
-    const linkElement = document.createElement('a');
-    linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
-    linkElement.click();
-  };
+  const exportData = async () => {
+    try {
+      const local = await chrome.storage.local.get(null);
+      const sync = await chrome.storage.sync.get(null);
 
-  const clearData = () => {
-    if (window.confirm('Are you sure you want to clear all mood history? This cannot be undone.')) {
-      setMoodHistory([]);
-      storage.set({ moodHistory: [] });
+      const payload = {
+        version: '1.0',
+        exportedAt: new Date().toISOString(),
+        local,
+        sync
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `serenity-ai-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error('[MoodContext] exportData failed:', e);
+      throw e;
     }
   };
 
+  const clearData = useCallback(() => {
+    if (window.confirm('Are you sure you want to clear all mood history? This cannot be undone.')) {
+      setMoodHistory([]);
+      storage.set({ moodHistory: [] });
+      storage.invalidateCache(['moodHistory', 'currentMood']);
+    }
+  }, []);
+
+  const value: MoodContextValue = {
+    currentMood,
+    moodHistory,
+    setMood,
+    getMoodStats,
+    isTrackingPaused,
+    toggleTracking,
+    deleteMoodEntry,
+    exportData,
+    clearData,
+  };
+
   return (
-    <MoodContext.Provider
-      value={{
-        currentMood,
-        moodHistory,
-        setMood,
-        getMoodStats,
-        isTrackingPaused,
-        toggleTracking,
-        deleteMoodEntry,
-        exportData,
-        clearData
-      }}
-    >
+    <MoodContext.Provider value={value}>
       {children}
     </MoodContext.Provider>
   );

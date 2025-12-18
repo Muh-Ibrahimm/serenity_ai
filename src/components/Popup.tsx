@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { 
   Settings, 
   BarChart2, 
@@ -19,14 +19,26 @@ import {
   Target,
   TrendingUp,
   Star,
-  Heart
+  Heart,
+  Wind,
+  Gift
 } from 'lucide-react';
 import { useMood } from '../contexts/MoodContext';
 import { useTheme } from '../contexts/ThemeContext';
 import MoodSelector from './MoodSelector';
 import QuoteDisplay from './QuoteDisplay';
 import SiteControls from './SiteControls';
+import EmergencySupport from './EmergencySupport';
 import { Quote } from '../types';
+
+function openDashboardTab() {
+  if (window.chrome?.runtime?.sendMessage) {
+    window.chrome.runtime.sendMessage({ type: 'openDashboard' });
+  } else {
+    // fallback: open dashboard route in current tab
+    window.location.href = '#/dashboard';
+  }
+}
 
 const quotes: Quote[] = [
   { text: "Your emotions are the slaves to your thoughts, and you are the slave to your emotions.", author: "Elizabeth Gilbert" },
@@ -37,12 +49,14 @@ const quotes: Quote[] = [
 ];
 
 const Popup: React.FC = () => {
-  const { currentMood, isTrackingPaused, toggleTracking } = useMood();
+  const { currentMood, isTrackingPaused, toggleTracking, moodHistory } = useMood();
   const { isDarkMode, toggleTheme } = useTheme();
+  const navigate = useNavigate();
   const [quote, setQuote] = useState<Quote>(quotes[0]);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [showEmergencySupport, setShowEmergencySupport] = useState(false);
 
   // Mock user data - In a real app, this would come from your auth context/API
   const userData = {
@@ -75,7 +89,32 @@ const Popup: React.FC = () => {
   useEffect(() => {
     const randomQuote = quotes[Math.floor(Math.random() * quotes.length)];
     setQuote(randomQuote);
-  }, []);
+    
+    // Check for recent distress detections
+    if (typeof chrome !== 'undefined' && chrome.storage) {
+      chrome.storage.local.get(['distressDetections', 'lastDistressAlert'], (result) => {
+        if (result.distressDetections && result.distressDetections.length > 0) {
+          const lastAlert = result.lastDistressAlert ? new Date(result.lastDistressAlert) : null;
+          const hoursSinceAlert = lastAlert ? (Date.now() - lastAlert.getTime()) / (1000 * 60 * 60) : 999;
+          
+          // Show emergency support if detected in last 6 hours
+          if (hoursSinceAlert < 6) {
+            setShowEmergencySupport(true);
+          }
+        }
+      });
+    }
+    
+    // Check mood history for prolonged negative emotions
+    const recentNegative = moodHistory
+      .slice(-10)
+      .filter(entry => ['sad', 'stressed', 'angry'].includes(entry.mood));
+    
+    if (recentNegative.length >= 7) {
+      // 7 out of last 10 moods are negative
+      setShowEmergencySupport(true);
+    }
+  }, [moodHistory]);
 
   return (
     <div className="w-[1200px] min-h-[500px] p-6 bg-background text-text relative overflow-hidden">
@@ -92,7 +131,7 @@ const Popup: React.FC = () => {
       <header className="flex justify-between items-center mb-8 relative">
         <h1 className="text-xl font-semibold flex items-center gap-2">
           <Sparkles className="text-secondary w-5 h-5" />
-          <span className="bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">MoodFlow</span>
+          <span className="bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">Serenity AI</span>
         </h1>
         <div className="flex items-center gap-4">
           <button 
@@ -138,17 +177,18 @@ const Popup: React.FC = () => {
       <div className="flex gap-6">
         {/* Left Column - Mood Input */}
         <div className="w-1/3">
-          <div className="mb-6 relative text-center">
-            <h2 className="text-sm font-medium text-text/70 mb-4 flex items-center justify-center gap-2">
-              How are you feeling?
-              <span className="text-xs text-text/50">(Select your mood)</span>
-            </h2>
-            <MoodSelector />
-          </div>
-
-          {currentMood && (
+          {/* If no AI-assigned mood, show manual selector */}
+          {!currentMood ? (
+            <div className="mb-6 relative text-center">
+              <h2 className="text-sm font-medium text-text/70 mb-4 flex items-center justify-center gap-2">
+                How are you feeling?
+                <span className="text-xs text-text/50">(Select your mood)</span>
+              </h2>
+              <MoodSelector />
+            </div>
+          ) : (
             <div className="card mb-6 animate-fade-in-up backdrop-blur-sm bg-surface/70">
-              <h2 className="text-sm font-medium text-text/70 mb-3">Current Mood</h2>
+              <h2 className="text-sm font-medium text-text/70 mb-3">Current Mood <span className="text-xs text-accent ml-2">(Detected automatically)</span></h2>
               <div className={`flex items-center gap-3 p-3 rounded-xl bg-${currentMood}/10 backdrop-blur-sm transition-all duration-300 hover:shadow-lg`}>
                 <div className={`mood-bubble mood-${currentMood} text-3xl transform hover:scale-110 transition-transform duration-300`}>
                   {currentMood === 'happy' && '😊'}
@@ -161,22 +201,17 @@ const Popup: React.FC = () => {
                 </div>
                 <div>
                   <p className="font-medium capitalize mb-1">{currentMood}</p>
-                  <button 
-                    onClick={() => setNoteOpen(!noteOpen)}
-                    className="text-xs bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent hover:opacity-80 transition-opacity duration-300"
-                  >
-                    {noteOpen ? 'Cancel' : 'Add a note'}
-                  </button>
+                  <span className="text-xs text-text/50">AI detected this mood based on your recent activity.</span>
                 </div>
               </div>
-
+              {/* Optionally allow user to add a note to the detected mood */}
               {noteOpen && (
                 <div className="mt-3 animate-fade-in-up">
                   <textarea
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     className="w-full p-3 border border-neutral/20 rounded-xl text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary/50 bg-surface/50 backdrop-blur-sm transition-all duration-300"
-                    placeholder="How are you feeling? What's on your mind?"
+                    placeholder="Add a note about your mood..."
                     rows={3}
                   />
                   <div className="flex justify-end mt-2">
@@ -193,6 +228,17 @@ const Popup: React.FC = () => {
                       Save Note
                     </button>
                   </div>
+                </div>
+              )}
+              {/* Add note button only if not open */}
+              {!noteOpen && (
+                <div className="flex justify-end mt-2">
+                  <button 
+                    onClick={() => setNoteOpen(true)}
+                    className="text-xs bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent hover:opacity-80 transition-opacity duration-300"
+                  >
+                    Add a note
+                  </button>
                 </div>
               )}
             </div>
@@ -252,7 +298,13 @@ const Popup: React.FC = () => {
           <div className="card backdrop-blur-sm bg-surface/70">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-medium text-text/70">Recent Moods</h2>
-              <Link to="/dashboard" className="text-xs text-primary hover:underline">View All</Link>
+              <button
+                className="text-xs text-primary hover:underline"
+                onClick={openDashboardTab}
+                aria-label="Open Dashboard"
+              >
+                View All
+              </button>
             </div>
             <div className="space-y-3">
               {recentMoods.map((entry, index) => (
@@ -281,22 +333,42 @@ const Popup: React.FC = () => {
           <div className="card backdrop-blur-sm bg-surface/70">
             <h2 className="text-sm font-medium text-text/70 mb-4">Quick Actions</h2>
             <div className="grid grid-cols-2 gap-3">
-              <Link to="/dashboard" className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300">
+              <button
+                className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300"
+                onClick={openDashboardTab}
+                aria-label="Open Dashboard"
+              >
                 <BarChart2 size={18} />
                 <span>Dashboard</span>
-              </Link>
-              <button className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300">
+              </button>
+              <Link 
+                to="/meditation"
+                className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300"
+              >
                 <Music size={18} />
                 <span>Meditation</span>
-              </button>
-              <button className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300">
-                <Clock size={18} />
+              </Link>
+              <Link 
+                to="/breathing"
+                className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300"
+              >
+                <Wind size={18} />
                 <span>Breathing</span>
-              </button>
-              <button className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300">
+              </Link>
+              <Link 
+                to="/journal"
+                className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300"
+              >
                 <BookOpen size={18} />
                 <span>Journal</span>
-              </button>
+              </Link>
+              <Link 
+                to="/achievements"
+                className="btn btn-outline backdrop-blur-sm bg-surface/50 hover:bg-surface/70 transform hover:scale-105 transition-all duration-300 col-span-2"
+              >
+                <Gift size={18} />
+                <span>Achievements</span>
+              </Link>
             </div>
           </div>
 
@@ -304,10 +376,15 @@ const Popup: React.FC = () => {
           <div className="card backdrop-blur-sm bg-surface/70">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-medium text-text/70">Achievements</h2>
-              <span className="text-xs bg-primary/20 text-primary px-2 py-1 rounded-full">3/10</span>
+              <Link 
+                to="/achievements"
+                className="text-xs bg-primary/20 text-primary px-2 py-1 rounded-full hover:bg-primary/30 transition-colors"
+              >
+                View All
+              </Link>
             </div>
             <div className="space-y-3">
-              {achievements.map((achievement, index) => (
+              {achievements.slice(0, 3).map((achievement, index) => (
                 <div 
                   key={index} 
                   className={`p-3 rounded-xl ${achievement.achieved ? 'bg-surface/50' : 'bg-surface/30'} backdrop-blur-sm`}
@@ -349,6 +426,11 @@ const Popup: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Emergency Support Modal */}
+      {showEmergencySupport && (
+        <EmergencySupport onClose={() => setShowEmergencySupport(false)} />
+      )}
     </div>
   );
 };
